@@ -1,0 +1,84 @@
+name: "🏷️ Labels Automáticos de PR"
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize]
+
+jobs:
+  label:
+    name: Aplicar labels automáticos
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+
+    steps:
+      - name: Detectar fase pelo título do PR e aplicar label
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = context.payload.pull_request.title;
+            const labels = [];
+
+            // Detectar fase pelo título
+            if (title.includes('[Fase 0]')) labels.push('fase-0-onboarding');
+            if (title.includes('[Fase 1]')) labels.push('fase-1-fundamentos');
+            if (title.includes('[Fase 2]')) labels.push('fase-2-backend');
+            if (title.includes('[Fase 3]')) labels.push('fase-3-qualidade');
+            if (title.includes('[Fase 4]')) labels.push('fase-4-devops');
+            if (title.includes('[Fase 5]')) labels.push('fase-5-mobile');
+            if (title.includes('Challenge')) labels.push('challenge-final');
+
+            // Status inicial: aguardando review
+            labels.push('aguardando-peer-review');
+
+            // Criar labels se não existirem e aplicar
+            for (const label of labels) {
+              try {
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.payload.pull_request.number,
+                  labels: [label]
+                });
+              } catch (e) {
+                console.log(`Aviso ao aplicar label ${label}: ${e.message}`);
+              }
+            }
+
+            console.log(`Labels aplicados: ${labels.join(', ')}`);
+
+      - name: Comentar no PR com próximos passos
+        uses: actions/github-script@v7
+        if: github.event.action == 'opened'
+        with:
+          script: |
+            const title = context.payload.pull_request.title;
+
+            const body = `
+            ## 👋 PR recebido!
+
+            Obrigado por submeter sua entrega. Aqui estão os próximos passos:
+
+            ### ✅ O que acontece agora
+
+            1. **CI automático** — Os checks estão rodando agora. Aguarde todos ficarem verdes antes de pedir review.
+            2. **Peer Review** — Após o CI passar, escolha um colega que já concluiu esta fase e peça para revisar.
+            3. **Review Técnico** — Após o peer review aprovado, um veterano do EDGE irá avaliar o entregável principal.
+
+            ### 📋 Lembre-se de verificar
+
+            - [ ] O checklist do PR está completamente preenchido?
+            - [ ] Você atualizou o \`PROGRESSO.md\`?
+            - [ ] Você já fez peer review de algum colega nesta fase?
+
+            > Se o CI falhar, leia o log de erros, corrija e faça um novo push — ele rodará automaticamente.
+
+            Boa sorte! 🚀
+            `;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              body: body
+            });

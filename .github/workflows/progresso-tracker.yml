@@ -1,0 +1,90 @@
+name: "📊 Tracker de Progresso"
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+jobs:
+  registrar-conclusao:
+    name: "Registrar fase concluída"
+    runs-on: ubuntu-latest
+    # Só roda quando PR é mergeado (não apenas fechado)
+    if: github.event.pull_request.merged == true
+    permissions:
+      issues: write
+      pull-requests: write
+
+    steps:
+      - name: Parabenizar e registrar conclusão
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = context.payload.pull_request.title;
+            const author = context.payload.pull_request.user.login;
+            const prUrl = context.payload.pull_request.html_url;
+
+            // Detectar qual fase foi concluída
+            let fase = null;
+            let rank = null;
+            let emoji = null;
+
+            if (title.includes('[Fase 0]')) {
+              fase = 'Fase 0 — Onboarding';
+              rank = 'Seedling';
+              emoji = '🌱';
+            } else if (title.includes('[Fase 1]')) {
+              fase = 'Fase 1 — Fundamentos';
+              rank = 'Junior Dev';
+              emoji = '⚡';
+            } else if (title.includes('[Fase 2]')) {
+              fase = 'Fase 2 — Backend & Integração';
+              rank = 'Builder';
+              emoji = '🔧';
+            } else if (title.includes('[Fase 3]')) {
+              fase = 'Fase 3 — Qualidade';
+              rank = 'Craftsman';
+              emoji = '🧹';
+            } else if (title.includes('[Fase 4]')) {
+              fase = 'Fase 4 — DevOps & Deploy';
+              rank = 'Deployer';
+              emoji = '☁️';
+            } else if (title.includes('[Fase 5]')) {
+              fase = 'Fase 5 — Mobile (Bônus)';
+              rank = 'Mobile Dev';
+              emoji = '📱';
+            } else if (title.includes('Challenge')) {
+              fase = 'Challenge Final';
+              rank = 'EDGE Ready';
+              emoji = '🏆';
+            }
+
+            if (!fase) {
+              console.log('PR não é de conclusão de fase. Pulando.');
+              return;
+            }
+
+            // Comentar no PR mergeado
+            const comentario = `
+            ## ${emoji} ${fase} concluída!
+
+            Parabéns, @${author}! Você acabou de desbloquear o rank **${rank} ${emoji}**.
+
+            ### Próximos passos
+            ${fase.includes('Challenge') ?
+              '🎉 Você concluiu o bootcamp! Em breve a coordenação entrará em contato sobre o certificado e a alocação em projetos.' :
+              `- Atualize seu \`PROGRESSO.md\` com a data de conclusão e o rank **${rank}**\n- Veja os conteúdos da próxima fase e comece quando estiver pronto`
+            }
+
+            ---
+            *Registro automático do EDGE Bootcamp Tracker*
+            `;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              body: comentario
+            });
+
+            console.log(`✅ Conclusão registrada: ${author} completou ${fase}`);

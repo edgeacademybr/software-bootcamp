@@ -1,0 +1,330 @@
+name: "✅ CI — Fase 2: Backend & Integração"
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "fase-2-backend/**"
+      - "!fase-2-backend/**.md"
+
+jobs:
+  # ─────────────────────────────────────────────
+  # JOB 1: Conventional Commits
+  # ─────────────────────────────────────────────
+  commitlint:
+    name: "📝 Conventional Commits"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm install -g @commitlint/cli @commitlint/config-conventional
+      - run: echo '{ "extends": ["@commitlint/config-conventional"] }' > commitlint.config.json
+      - run: |
+          npx commitlint \
+            --from ${{ github.event.pull_request.base.sha }} \
+            --to ${{ github.event.pull_request.head.sha }} \
+            --verbose
+
+  # ─────────────────────────────────────────────
+  # JOB 2: Estrutura de arquivos
+  # ─────────────────────────────────────────────
+  estrutura:
+    name: "📁 Estrutura do Projeto"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar arquivos obrigatórios
+        run: |
+          PROJETO="fase-2-backend/projeto-final"
+          ERROS=0
+
+          check_file() {
+            if [ ! -f "$1" ]; then
+              echo "❌ $1"
+              ERROS=$((ERROS + 1))
+            else
+              echo "✅ $1"
+            fi
+          }
+
+          echo "=== Arquivos obrigatórios ==="
+          check_file "$PROJETO/README.md"
+          check_file "$PROJETO/.env.example"
+
+          echo ""
+          echo "=== Segurança: .env NÃO deve estar commitado ==="
+          if find "$PROJETO" -name ".env" -not -name ".env.*" | grep -q "."; then
+            echo "❌ CRÍTICO: arquivo .env encontrado no repositório!"
+            echo "   Remova-o e adicione ao .gitignore imediatamente."
+            ERROS=$((ERROS + 1))
+          else
+            echo "✅ Nenhum .env vazado"
+          fi
+
+          echo ""
+          echo "=== Segurança: credenciais hardcoded ==="
+          if grep -rn --include="*.js" --include="*.ts" --include="*.py" \
+            -E "(password|secret|api_key)\s*=\s*['\"][^'\"]{4,}" "$PROJETO" \
+            2>/dev/null | grep -v ".env.example" | grep -q .; then
+            echo "⚠️  Possível credencial hardcoded encontrada — verifique manualmente"
+          else
+            echo "✅ Nenhuma credencial hardcoded detectada"
+          fi
+
+          if [ $ERROS -gt 0 ]; then
+            echo ""
+            echo "🚨 $ERROS problema(s) encontrado(s)."
+            exit 1
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 3: Detecta stack e roda testes (Node ou Python)
+  # ─────────────────────────────────────────────
+  testes:
+    name: "🧪 Testes Automatizados"
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: testuser
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: testdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detectar stack (Node.js ou Python)
+        id: stack
+        run: |
+          PROJETO="fase-2-backend/projeto-final"
+          if [ -f "$PROJETO/package.json" ]; then
+            echo "stack=node" >> $GITHUB_OUTPUT
+            echo "✅ Stack detectada: Node.js"
+          elif [ -f "$PROJETO/requirements.txt" ] || [ -f "$PROJETO/pyproject.toml" ]; then
+            echo "stack=python" >> $GITHUB_OUTPUT
+            echo "✅ Stack detectada: Python"
+          else
+            echo "stack=unknown" >> $GITHUB_OUTPUT
+            echo "⚠️  Stack não detectada automaticamente"
+          fi
+
+      # ── Node.js ──────────────────────────────
+      - uses: actions/setup-node@v4
+        if: steps.stack.outputs.stack == 'node'
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: "fase-2-backend/projeto-final/package-lock.json"
+
+      - name: "[Node] Instalar dependências"
+        if: steps.stack.outputs.stack == 'node'
+        run: |
+          cd fase-2-backend/projeto-final
+          npm ci
+
+      - name: "[Node] Rodar testes"
+        if: steps.stack.outputs.stack == 'node'
+        env:
+          DATABASE_URL: postgresql://testuser:testpassword@localhost:5432/testdb
+          JWT_SECRET: ci-test-secret-nao-usar-em-producao
+          NODE_ENV: test
+        run: |
+          cd fase-2-backend/projeto-final
+          npm test
+
+      # ── Python ───────────────────────────────
+      - uses: actions/setup-python@v5
+        if: steps.stack.outputs.stack == 'python'
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: "[Python] Instalar dependências"
+        if: steps.stack.outputs.stack == 'python'
+        run: |
+          cd fase-2-backend/projeto-final
+          pip install -r requirements.txt
+
+      - name: "[Python] Rodar testes"
+        if: steps.stack.outputs.stack == 'python'
+        env:
+          DATABASE_URL: postgresql://testuser:testpassword@localhost:5432/testdb
+          JWT_SECRET: ci-test-secret-nao-usar-em-producao
+        run: |
+          cd fase-2-backend/projeto-final
+          pytest -v
+
+  # ─────────────────────────────────────────────
+  # JOB 4: Smoke test da API (sobe o servidor e testa rotas básicas)
+  # ─────────────────────────────────────────────
+  smoke-test-api:
+    name: "🔥 Smoke Test da API"
+    runs-on: ubuntu-latest
+    needs: testes
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: testuser
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: testdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detectar stack
+        id: stack
+        run: |
+          PROJETO="fase-2-backend/projeto-final"
+          if [ -f "$PROJETO/package.json" ]; then
+            echo "stack=node" >> $GITHUB_OUTPUT
+          elif [ -f "$PROJETO/requirements.txt" ] || [ -f "$PROJETO/pyproject.toml" ]; then
+            echo "stack=python" >> $GITHUB_OUTPUT
+          else
+            echo "stack=unknown" >> $GITHUB_OUTPUT
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.stack.outputs.stack == 'node'
+        with:
+          node-version: "20"
+
+      - name: "[Node] Subir servidor e testar rotas"
+        if: steps.stack.outputs.stack == 'node'
+        env:
+          DATABASE_URL: postgresql://testuser:testpassword@localhost:5432/testdb
+          JWT_SECRET: ci-test-secret
+          PORT: 3000
+          NODE_ENV: test
+        run: |
+          cd fase-2-backend/projeto-final
+          npm ci
+
+          # Rodar migrations se existirem
+          if [ -f "package.json" ] && npm run | grep -q "migrate"; then
+            npm run migrate || true
+          fi
+
+          # Subir servidor em background
+          npm start &
+          SERVER_PID=$!
+          sleep 5
+
+          echo "=== Smoke tests das rotas ==="
+
+          # Testar health check ou rota raiz
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/health 2>/dev/null || \
+                   curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/ 2>/dev/null || echo "000")
+          echo "GET / ou /health → HTTP $STATUS"
+
+          # Testar rota de register (deve retornar 400 ou 422 com body inválido, não 500)
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X POST http://localhost:3000/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{}' 2>/dev/null || echo "000")
+
+          if [ "$STATUS" = "500" ]; then
+            echo "❌ POST /auth/register retornou 500 com body vazio — verifique sua validação!"
+            kill $SERVER_PID 2>/dev/null
+            exit 1
+          else
+            echo "✅ POST /auth/register respondeu com HTTP $STATUS (esperado: 400 ou 422)"
+          fi
+
+          # Testar rota protegida sem token (deve retornar 401)
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            http://localhost:3000/tasks 2>/dev/null || echo "000")
+
+          if [ "$STATUS" = "401" ]; then
+            echo "✅ GET /tasks sem token → 401 Unauthorized (correto!)"
+          else
+            echo "⚠️  GET /tasks sem token retornou HTTP $STATUS (esperado: 401)"
+          fi
+
+          kill $SERVER_PID 2>/dev/null
+          echo ""
+          echo "✅ Smoke tests concluídos"
+
+      - uses: actions/setup-python@v5
+        if: steps.stack.outputs.stack == 'python'
+        with:
+          python-version: "3.12"
+
+      - name: "[Python] Subir servidor e testar rotas"
+        if: steps.stack.outputs.stack == 'python'
+        env:
+          DATABASE_URL: postgresql://testuser:testpassword@localhost:5432/testdb
+          JWT_SECRET: ci-test-secret
+        run: |
+          cd fase-2-backend/projeto-final
+          pip install -r requirements.txt
+
+          uvicorn main:app --host 0.0.0.0 --port 8000 &
+          sleep 5
+
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/docs)
+          echo "GET /docs → HTTP $STATUS"
+
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X POST http://localhost:8000/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{}')
+
+          if [ "$STATUS" = "500" ]; then
+            echo "❌ POST /auth/register retornou 500 com body vazio!"
+            exit 1
+          else
+            echo "✅ POST /auth/register → HTTP $STATUS"
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 5: Resumo
+  # ─────────────────────────────────────────────
+  resumo:
+    name: "📊 Resumo da Fase 2"
+    runs-on: ubuntu-latest
+    needs: [commitlint, estrutura, testes, smoke-test-api]
+    if: always()
+    steps:
+      - name: Resultado geral
+        run: |
+          echo "================================"
+          echo "  RESULTADO — CI FASE 2"
+          echo "================================"
+          echo "Conventional Commits : ${{ needs.commitlint.result }}"
+          echo "Estrutura / Segurança: ${{ needs.estrutura.result }}"
+          echo "Testes Automatizados : ${{ needs.testes.result }}"
+          echo "Smoke Test da API    : ${{ needs.smoke-test-api.result }}"
+          echo "================================"
+
+          if [[ "${{ needs.commitlint.result }}"   == "failure" || \
+                "${{ needs.estrutura.result }}"     == "failure" || \
+                "${{ needs.testes.result }}"        == "failure" || \
+                "${{ needs.smoke-test-api.result }}" == "failure" ]]; then
+            echo "❌ PR bloqueado. Corrija os itens acima."
+            exit 1
+          else
+            echo "🎉 Todos os checks passaram! Aguarde o peer review."
+          fi

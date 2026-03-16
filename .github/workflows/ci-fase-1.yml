@@ -1,0 +1,194 @@
+name: "✅ CI — Fase 1: Fundamentos"
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "fase-1-fundamentos/**"
+      - "!fase-1-fundamentos/**.md"
+
+jobs:
+  # ─────────────────────────────────────────────
+  # JOB 1: Verifica padrão dos commits do PR
+  # ─────────────────────────────────────────────
+  commitlint:
+    name: "📝 Conventional Commits"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Instalar commitlint
+        run: |
+          npm install -g @commitlint/cli @commitlint/config-conventional
+
+      - name: Criar config do commitlint
+        run: |
+          echo '{ "extends": ["@commitlint/config-conventional"] }' > commitlint.config.json
+
+      - name: Verificar commits do PR
+        run: |
+          npx commitlint \
+            --from ${{ github.event.pull_request.base.sha }} \
+            --to ${{ github.event.pull_request.head.sha }} \
+            --verbose
+
+  # ─────────────────────────────────────────────
+  # JOB 2: Verifica estrutura de arquivos esperada
+  # ─────────────────────────────────────────────
+  estrutura:
+    name: "📁 Estrutura do Projeto"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar arquivos obrigatórios
+        run: |
+          PROJETO="fase-1-fundamentos/projeto-final"
+          ERROS=0
+
+          check_file() {
+            if [ ! -f "$1" ]; then
+              echo "❌ Arquivo obrigatório não encontrado: $1"
+              ERROS=$((ERROS + 1))
+            else
+              echo "✅ $1"
+            fi
+          }
+
+          check_dir() {
+            if [ ! -d "$1" ]; then
+              echo "❌ Pasta obrigatória não encontrada: $1"
+              ERROS=$((ERROS + 1))
+            else
+              echo "✅ $1/"
+            fi
+          }
+
+          echo "=== Verificando estrutura do projeto final ==="
+          check_file "$PROJETO/README.md"
+          check_file "$PROJETO/index.html"
+          check_dir  "$PROJETO/css"
+          check_dir  "$PROJETO/js"
+
+          echo ""
+          echo "=== Verificando PROGRESSO.md ==="
+          check_file "PROGRESSO.md"
+
+          if grep -q "Preencha seu nome aqui" PROGRESSO.md; then
+            echo "❌ PROGRESSO.md não foi preenchido com nome do aluno"
+            ERROS=$((ERROS + 1))
+          else
+            echo "✅ PROGRESSO.md preenchido"
+          fi
+
+          if [ $ERROS -gt 0 ]; then
+            echo ""
+            echo "🚨 $ERROS problema(s) encontrado(s). Corrija antes de continuar."
+            exit 1
+          else
+            echo ""
+            echo "🎉 Estrutura OK!"
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 3: Valida e faz build do HTML/CSS/JS
+  # ─────────────────────────────────────────────
+  build-e-lint:
+    name: "🔍 HTML Válido + JS Lint"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Verificar se HTML é válido
+        run: |
+          npm install -g html-validate
+          PROJETO="fase-1-fundamentos/projeto-final"
+
+          if [ -f "$PROJETO/index.html" ]; then
+            html-validate "$PROJETO/index.html" && echo "✅ HTML válido" || echo "⚠️  Avisos no HTML (não bloqueia)"
+          else
+            echo "⚠️  index.html não encontrado, pulando validação HTML"
+          fi
+
+      - name: Verificar JS com ESLint (se package.json existir)
+        run: |
+          PROJETO="fase-1-fundamentos/projeto-final"
+
+          if [ -f "$PROJETO/package.json" ]; then
+            cd "$PROJETO"
+            npm ci
+            npx eslint . --ext .js --max-warnings 10
+            echo "✅ ESLint passou"
+          else
+            echo "ℹ️  Sem package.json — projeto vanilla, pulando ESLint"
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 4: Verifica deploy (URL pública)
+  # ─────────────────────────────────────────────
+  verifica-deploy:
+    name: "🌐 URL de Deploy"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar se há URL de deploy no PROGRESSO.md
+        run: |
+          if grep -qE "https?://[^ ]+" PROGRESSO.md; then
+            URL=$(grep -oE "https?://[^ ]+" PROGRESSO.md | head -1)
+            echo "✅ URL encontrada: $URL"
+
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$URL" || echo "000")
+            if [ "$STATUS" = "200" ] || [ "$STATUS" = "301" ] || [ "$STATUS" = "302" ]; then
+              echo "✅ Deploy acessível (HTTP $STATUS)"
+            else
+              echo "❌ Deploy não está respondendo (HTTP $STATUS)"
+              echo "   Verifique se a URL está correta e o deploy está ativo."
+              exit 1
+            fi
+          else
+            echo "❌ Nenhuma URL de deploy encontrada no PROGRESSO.md"
+            echo "   Adicione o link do Vercel/GitHub Pages antes de abrir o PR."
+            exit 1
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 5: Resumo final (sempre roda)
+  # ─────────────────────────────────────────────
+  resumo:
+    name: "📊 Resumo da Fase 1"
+    runs-on: ubuntu-latest
+    needs: [commitlint, estrutura, build-e-lint, verifica-deploy]
+    if: always()
+    steps:
+      - name: Resultado geral
+        run: |
+          echo "================================"
+          echo "  RESULTADO — CI FASE 1"
+          echo "================================"
+          echo "Conventional Commits : ${{ needs.commitlint.result }}"
+          echo "Estrutura de Arquivos: ${{ needs.estrutura.result }}"
+          echo "Build / Lint         : ${{ needs.build-e-lint.result }}"
+          echo "Deploy Online        : ${{ needs.verifica-deploy.result }}"
+          echo "================================"
+
+          if [[ "${{ needs.commitlint.result }}" == "failure" || \
+                "${{ needs.estrutura.result }}" == "failure" || \
+                "${{ needs.verifica-deploy.result }}" == "failure" ]]; then
+            echo ""
+            echo "❌ PR bloqueado. Corrija os itens acima e faça um novo push."
+            exit 1
+          else
+            echo ""
+            echo "🎉 Todos os checks passaram! Aguarde o peer review."
+          fi

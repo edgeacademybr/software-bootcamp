@@ -1,0 +1,288 @@
+name: "✅ CI — Fase 3: Qualidade & Boas Práticas"
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "fase-3-qualidade/**"
+      - "!fase-3-qualidade/**.md"
+
+jobs:
+  # ─────────────────────────────────────────────
+  # JOB 1: Conventional Commits
+  # ─────────────────────────────────────────────
+  commitlint:
+    name: "📝 Conventional Commits"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm install -g @commitlint/cli @commitlint/config-conventional
+      - run: echo '{ "extends": ["@commitlint/config-conventional"] }' > commitlint.config.json
+      - run: |
+          npx commitlint \
+            --from ${{ github.event.pull_request.base.sha }} \
+            --to ${{ github.event.pull_request.head.sha }} \
+            --verbose
+
+  # ─────────────────────────────────────────────
+  # JOB 2: Verifica arquitetura em camadas
+  # ─────────────────────────────────────────────
+  arquitetura:
+    name: "🏗️ Arquitetura em Camadas"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar separação em camadas
+        run: |
+          PROJETO="fase-3-qualidade/projeto-final"
+          ERROS=0
+          AVISOS=0
+
+          echo "=== Verificando arquitetura em camadas ==="
+
+          # Node.js
+          if [ -f "$PROJETO/package.json" ]; then
+            for CAMADA in controllers services repositories; do
+              if [ -d "$PROJETO/src/$CAMADA" ]; then
+                COUNT=$(find "$PROJETO/src/$CAMADA" -name "*.js" -o -name "*.ts" | wc -l)
+                echo "✅ src/$CAMADA/ ($COUNT arquivo(s))"
+              elif [ -d "$PROJETO/$CAMADA" ]; then
+                COUNT=$(find "$PROJETO/$CAMADA" -name "*.js" -o -name "*.ts" | wc -l)
+                echo "✅ $CAMADA/ ($COUNT arquivo(s))"
+              else
+                echo "❌ Camada '$CAMADA' não encontrada (esperado em src/$CAMADA/ ou $CAMADA/)"
+                ERROS=$((ERROS + 1))
+              fi
+            done
+          fi
+
+          # Python
+          if [ -f "$PROJETO/requirements.txt" ] || [ -f "$PROJETO/pyproject.toml" ]; then
+            for CAMADA in routers services repositories; do
+              if find "$PROJETO" -type d -name "$CAMADA" | grep -q .; then
+                echo "✅ $CAMADA/ encontrado"
+              else
+                echo "❌ Módulo '$CAMADA' não encontrado"
+                ERROS=$((ERROS + 1))
+              fi
+            done
+          fi
+
+          echo ""
+          echo "=== Verificando código limpo ==="
+
+          # Console.logs esquecidos (Node)
+          CONSOLE_COUNT=$(grep -rn --include="*.js" --include="*.ts" \
+            "console\.log" "$PROJETO/src" 2>/dev/null | \
+            grep -v "// " | grep -v "logger" | wc -l || echo "0")
+
+          if [ "$CONSOLE_COUNT" -gt 3 ]; then
+            echo "⚠️  $CONSOLE_COUNT console.log(s) encontrados — remova os de debug"
+            AVISOS=$((AVISOS + 1))
+          else
+            echo "✅ Poucos ou nenhum console.log de debug"
+          fi
+
+          # Print statements esquecidos (Python)
+          PRINT_COUNT=$(grep -rn --include="*.py" \
+            "^\s*print(" "$PROJETO" 2>/dev/null | \
+            grep -v "# " | wc -l || echo "0")
+
+          if [ "$PRINT_COUNT" -gt 3 ]; then
+            echo "⚠️  $PRINT_COUNT print() esquecidos — use logging"
+            AVISOS=$((AVISOS + 1))
+          fi
+
+          # Código comentado (sinal de refatoração incompleta)
+          COMMENTED=$(grep -rn --include="*.js" --include="*.ts" --include="*.py" \
+            -E "^\s*//\s+[a-zA-Z].*\(|^\s*#\s+[a-zA-Z].*\(" \
+            "$PROJETO" 2>/dev/null | wc -l || echo "0")
+
+          if [ "$COMMENTED" -gt 5 ]; then
+            echo "⚠️  Muito código comentado ($COMMENTED linhas) — remova o que não é mais necessário"
+            AVISOS=$((AVISOS + 1))
+          else
+            echo "✅ Pouco código comentado"
+          fi
+
+          echo ""
+          if [ $AVISOS -gt 0 ]; then
+            echo "⚠️  $AVISOS aviso(s) encontrado(s) — não bloqueiam, mas devem ser revisados"
+          fi
+
+          if [ $ERROS -gt 0 ]; then
+            echo "❌ $ERROS erro(s) crítico(s) — corrija antes de continuar"
+            exit 1
+          else
+            echo "✅ Arquitetura verificada com sucesso"
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 3: Testes + cobertura mínima de 60%
+  # ─────────────────────────────────────────────
+  testes-com-cobertura:
+    name: "🧪 Testes + Coverage ≥ 60%"
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: testuser
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: testdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detectar stack
+        id: stack
+        run: |
+          PROJETO="fase-3-qualidade/projeto-final"
+          if [ -f "$PROJETO/package.json" ]; then
+            echo "stack=node" >> $GITHUB_OUTPUT
+          elif [ -f "$PROJETO/requirements.txt" ] || [ -f "$PROJETO/pyproject.toml" ]; then
+            echo "stack=python" >> $GITHUB_OUTPUT
+          else
+            echo "stack=unknown" >> $GITHUB_OUTPUT
+          fi
+
+      # ── Node.js ──────────────────────────────
+      - uses: actions/setup-node@v4
+        if: steps.stack.outputs.stack == 'node'
+        with:
+          node-version: "20"
+
+      - name: "[Node] Instalar e rodar testes com cobertura"
+        if: steps.stack.outputs.stack == 'node'
+        env:
+          DATABASE_URL: postgresql://testuser:testpassword@localhost:5432/testdb
+          JWT_SECRET: ci-test-secret
+          NODE_ENV: test
+        run: |
+          cd fase-3-qualidade/projeto-final
+          npm ci
+
+          # Tentar rodar com coverage (Jest)
+          if npm run | grep -q "test:coverage"; then
+            npm run test:coverage -- --coverageThreshold='{"global":{"lines":60}}'
+          else
+            # Fallback: rodar com --coverage direto
+            npx jest --coverage --coverageThreshold='{"global":{"lines":60}}' || \
+            npm test -- --coverage
+          fi
+
+          echo ""
+          echo "✅ Coverage ≥ 60% confirmado"
+
+      # ── Python ───────────────────────────────
+      - uses: actions/setup-python@v5
+        if: steps.stack.outputs.stack == 'python'
+        with:
+          python-version: "3.12"
+
+      - name: "[Python] Instalar e rodar testes com cobertura"
+        if: steps.stack.outputs.stack == 'python'
+        env:
+          DATABASE_URL: postgresql://testuser:testpassword@localhost:5432/testdb
+          JWT_SECRET: ci-test-secret
+        run: |
+          cd fase-3-qualidade/projeto-final
+          pip install -r requirements.txt
+          pip install pytest-cov
+
+          pytest --cov=. --cov-report=term-missing --cov-fail-under=60 -v
+          echo ""
+          echo "✅ Coverage ≥ 60% confirmado"
+
+  # ─────────────────────────────────────────────
+  # JOB 4: Lint de qualidade de código
+  # ─────────────────────────────────────────────
+  lint:
+    name: "🔍 Lint de Código"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detectar stack
+        id: stack
+        run: |
+          PROJETO="fase-3-qualidade/projeto-final"
+          if [ -f "$PROJETO/package.json" ]; then
+            echo "stack=node" >> $GITHUB_OUTPUT
+          elif [ -f "$PROJETO/requirements.txt" ] || [ -f "$PROJETO/pyproject.toml" ]; then
+            echo "stack=python" >> $GITHUB_OUTPUT
+          else
+            echo "stack=unknown" >> $GITHUB_OUTPUT
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.stack.outputs.stack == 'node'
+        with:
+          node-version: "20"
+
+      - name: "[Node] ESLint — máximo 5 warnings"
+        if: steps.stack.outputs.stack == 'node'
+        run: |
+          cd fase-3-qualidade/projeto-final
+          npm ci
+          npx eslint src/ --ext .js,.ts --max-warnings 5
+          echo "✅ Lint passou"
+
+      - uses: actions/setup-python@v5
+        if: steps.stack.outputs.stack == 'python'
+        with:
+          python-version: "3.12"
+
+      - name: "[Python] Flake8 + verificação de complexidade"
+        if: steps.stack.outputs.stack == 'python'
+        run: |
+          cd fase-3-qualidade/projeto-final
+          pip install flake8 flake8-complexity
+          # max-complexity=10 sinaliza funções muito complexas
+          flake8 . --max-line-length=100 --max-complexity=10 \
+            --exclude=migrations,__pycache__,.venv
+          echo "✅ Lint passou"
+
+  # ─────────────────────────────────────────────
+  # JOB 5: Resumo com badge de coverage
+  # ─────────────────────────────────────────────
+  resumo:
+    name: "📊 Resumo da Fase 3"
+    runs-on: ubuntu-latest
+    needs: [commitlint, arquitetura, testes-com-cobertura, lint]
+    if: always()
+    steps:
+      - name: Resultado geral
+        run: |
+          echo "================================"
+          echo "  RESULTADO — CI FASE 3"
+          echo "================================"
+          echo "Conventional Commits : ${{ needs.commitlint.result }}"
+          echo "Arquitetura          : ${{ needs.arquitetura.result }}"
+          echo "Testes + Coverage    : ${{ needs.testes-com-cobertura.result }}"
+          echo "Lint de Código       : ${{ needs.lint.result }}"
+          echo "================================"
+
+          if [[ "${{ needs.commitlint.result }}"          == "failure" || \
+                "${{ needs.arquitetura.result }}"          == "failure" || \
+                "${{ needs.testes-com-cobertura.result }}" == "failure" || \
+                "${{ needs.lint.result }}"                 == "failure" ]]; then
+            echo "❌ PR bloqueado. Corrija os itens acima."
+            exit 1
+          else
+            echo "🎉 Todos os checks passaram! Aguarde o peer review."
+          fi

@@ -1,0 +1,305 @@
+name: "✅ CI — Fase 4: DevOps & Deploy"
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "fase-4-devops/**"
+      - "!fase-4-devops/**.md"
+
+jobs:
+  # ─────────────────────────────────────────────
+  # JOB 1: Conventional Commits
+  # ─────────────────────────────────────────────
+  commitlint:
+    name: "📝 Conventional Commits"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm install -g @commitlint/cli @commitlint/config-conventional
+      - run: echo '{ "extends": ["@commitlint/config-conventional"] }' > commitlint.config.json
+      - run: |
+          npx commitlint \
+            --from ${{ github.event.pull_request.base.sha }} \
+            --to ${{ github.event.pull_request.head.sha }} \
+            --verbose
+
+  # ─────────────────────────────────────────────
+  # JOB 2: Verifica boas práticas do Dockerfile
+  # ─────────────────────────────────────────────
+  dockerfile-lint:
+    name: "🐳 Dockerfile — Boas Práticas"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar existência do Dockerfile
+        run: |
+          PROJETO="fase-4-devops/projeto-final"
+          if [ ! -f "$PROJETO/Dockerfile" ] && \
+             ! find "$PROJETO" -name "Dockerfile" | grep -q .; then
+            echo "❌ Nenhum Dockerfile encontrado em $PROJETO"
+            exit 1
+          fi
+          echo "✅ Dockerfile encontrado"
+
+      - name: Lint do Dockerfile com Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: fase-4-devops/projeto-final/Dockerfile
+          failure-threshold: error
+          # Ignoramos algumas regras menos críticas para iniciantes
+          ignore: DL3008,DL3009,DL3015
+
+      - name: Verificar boas práticas manualmente
+        run: |
+          DOCKERFILE="fase-4-devops/projeto-final/Dockerfile"
+          ERROS=0
+          AVISOS=0
+
+          echo "=== Verificando boas práticas do Dockerfile ==="
+
+          # Imagem base deve ser tagged (não :latest)
+          if grep -q "FROM.*:latest" "$DOCKERFILE"; then
+            echo "⚠️  Use uma tag específica em vez de :latest (ex: node:20-alpine)"
+            AVISOS=$((AVISOS + 1))
+          else
+            echo "✅ Tag de imagem específica"
+          fi
+
+          # Deve usar Alpine ou Slim para imagens menores
+          if grep -q "FROM.*alpine\|FROM.*slim\|FROM.*distroless" "$DOCKERFILE"; then
+            echo "✅ Imagem base leve (Alpine/Slim)"
+          else
+            echo "⚠️  Considere usar alpine ou slim para reduzir o tamanho da imagem"
+            AVISOS=$((AVISOS + 1))
+          fi
+
+          # Não deve copiar .env
+          if grep -q "COPY \.env " "$DOCKERFILE" 2>/dev/null; then
+            echo "❌ CRÍTICO: Não copie o .env para dentro da imagem!"
+            ERROS=$((ERROS + 1))
+          else
+            echo "✅ .env não copiado para a imagem"
+          fi
+
+          # Deve ter .dockerignore
+          PROJETO="fase-4-devops/projeto-final"
+          if [ -f "$PROJETO/.dockerignore" ]; then
+            echo "✅ .dockerignore presente"
+            # Verificar se node_modules está ignorado
+            if grep -q "node_modules" "$PROJETO/.dockerignore" 2>/dev/null; then
+              echo "✅ node_modules no .dockerignore"
+            else
+              echo "⚠️  Adicione node_modules ao .dockerignore"
+              AVISOS=$((AVISOS + 1))
+            fi
+          else
+            echo "❌ .dockerignore não encontrado"
+            ERROS=$((ERROS + 1))
+          fi
+
+          # Deve ter EXPOSE declarado
+          if grep -q "^EXPOSE" "$DOCKERFILE"; then
+            PORTA=$(grep "^EXPOSE" "$DOCKERFILE" | awk '{print $2}')
+            echo "✅ EXPOSE $PORTA declarado"
+          else
+            echo "⚠️  Declare a porta exposta com EXPOSE"
+            AVISOS=$((AVISOS + 1))
+          fi
+
+          echo ""
+          if [ $AVISOS -gt 0 ]; then
+            echo "⚠️  $AVISOS aviso(s) — não bloqueiam, mas devem ser revisados"
+          fi
+          if [ $ERROS -gt 0 ]; then
+            echo "❌ $ERROS erro(s) crítico(s)"
+            exit 1
+          else
+            echo "✅ Dockerfile dentro dos padrões"
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 3: Build do Docker (testa se a imagem constrói)
+  # ─────────────────────────────────────────────
+  docker-build:
+    name: "🏗️ Docker Build"
+    runs-on: ubuntu-latest
+    needs: dockerfile-lint
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build da imagem Docker
+        run: |
+          PROJETO="fase-4-devops/projeto-final"
+
+          echo "=== Construindo imagem Docker ==="
+          docker build \
+            --no-cache \
+            --tag edge-bootcamp-fase4:pr-${{ github.event.number }} \
+            "$PROJETO"
+
+          echo "✅ Build concluído com sucesso"
+
+      - name: Verificar tamanho da imagem
+        run: |
+          SIZE=$(docker image inspect \
+            edge-bootcamp-fase4:pr-${{ github.event.number }} \
+            --format='{{.Size}}')
+          SIZE_MB=$((SIZE / 1024 / 1024))
+          echo "📦 Tamanho da imagem: ${SIZE_MB}MB"
+
+          if [ $SIZE_MB -gt 500 ]; then
+            echo "⚠️  Imagem grande (${SIZE_MB}MB) — considere usar Alpine ou multi-stage build"
+          else
+            echo "✅ Tamanho da imagem razoável"
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 4: Valida o docker-compose.yml
+  # ─────────────────────────────────────────────
+  docker-compose-validate:
+    name: "🎼 Docker Compose Válido"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar existência e validade do docker-compose
+        run: |
+          PROJETO="fase-4-devops/projeto-final"
+          COMPOSE_FILE=""
+
+          # Aceitar docker-compose.yml ou compose.yml
+          if [ -f "$PROJETO/docker-compose.yml" ]; then
+            COMPOSE_FILE="$PROJETO/docker-compose.yml"
+          elif [ -f "$PROJETO/compose.yml" ]; then
+            COMPOSE_FILE="$PROJETO/compose.yml"
+          else
+            echo "❌ docker-compose.yml não encontrado"
+            exit 1
+          fi
+          echo "✅ $COMPOSE_FILE encontrado"
+
+          # Validar sintaxe
+          docker compose -f "$COMPOSE_FILE" config > /dev/null 2>&1
+          if [ $? -eq 0 ]; then
+            echo "✅ Sintaxe do docker-compose válida"
+          else
+            echo "❌ Erro de sintaxe no docker-compose.yml:"
+            docker compose -f "$COMPOSE_FILE" config
+            exit 1
+          fi
+
+          # Verificar boas práticas
+          echo ""
+          echo "=== Verificando boas práticas ==="
+
+          if grep -q "volumes:" "$COMPOSE_FILE"; then
+            echo "✅ Volumes definidos (dados persistidos)"
+          else
+            echo "⚠️  Considere definir volumes para persistir dados do banco"
+          fi
+
+          if grep -q "depends_on:" "$COMPOSE_FILE"; then
+            echo "✅ depends_on configurado"
+          else
+            echo "⚠️  Use depends_on para garantir ordem de inicialização"
+          fi
+
+          if grep -q 'password.*:.*"' "$COMPOSE_FILE" || \
+             grep -q "password:.*[a-zA-Z0-9]" "$COMPOSE_FILE"; then
+            echo "⚠️  Senhas em texto plano no compose — use variáveis de ambiente (\${DB_PASSWORD})"
+          else
+            echo "✅ Nenhuma senha em texto plano"
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 5: Verifica pipeline CI/CD configurado
+  # ─────────────────────────────────────────────
+  verifica-cicd:
+    name: "⚙️ Pipeline CI/CD Configurado"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar workflows no projeto do aluno
+        run: |
+          PROJETO="fase-4-devops/projeto-final"
+          ERROS=0
+
+          echo "=== Verificando presença de pipeline CI/CD ==="
+
+          # Verificar se tem .github/workflows no projeto do aluno
+          if find "$PROJETO" -path "*/.github/workflows/*.yml" | grep -q .; then
+            COUNT=$(find "$PROJETO" -path "*/.github/workflows/*.yml" | wc -l)
+            echo "✅ $COUNT arquivo(s) de workflow encontrado(s)"
+
+            # Verificar se roda testes
+            if grep -rq "npm test\|pytest\|jest\|vitest" "$PROJETO/.github" 2>/dev/null; then
+              echo "✅ Testes no pipeline"
+            else
+              echo "⚠️  Pipeline encontrado mas não parece rodar testes"
+            fi
+          else
+            echo "❌ Nenhum workflow do GitHub Actions encontrado no projeto"
+            echo "   Crie .github/workflows/ci.yml no seu projeto"
+            ERROS=$((ERROS + 1))
+          fi
+
+          echo ""
+          echo "=== Verificando URL de deploy ==="
+          if grep -qE "https?://[^ ]+" PROGRESSO.md; then
+            URL=$(grep -oE "https?://[^ ]+" PROGRESSO.md | head -1)
+            echo "✅ URL encontrada: $URL"
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "$URL" || echo "000")
+            if [ "$STATUS" = "200" ] || [ "$STATUS" = "301" ] || [ "$STATUS" = "302" ]; then
+              echo "✅ Deploy acessível (HTTP $STATUS)"
+            else
+              echo "❌ Deploy não responde (HTTP $STATUS)"
+              ERROS=$((ERROS + 1))
+            fi
+          else
+            echo "❌ URL de deploy não encontrada no PROGRESSO.md"
+            ERROS=$((ERROS + 1))
+          fi
+
+          if [ $ERROS -gt 0 ]; then
+            exit 1
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 6: Resumo
+  # ─────────────────────────────────────────────
+  resumo:
+    name: "📊 Resumo da Fase 4"
+    runs-on: ubuntu-latest
+    needs: [commitlint, dockerfile-lint, docker-build, docker-compose-validate, verifica-cicd]
+    if: always()
+    steps:
+      - name: Resultado geral
+        run: |
+          echo "================================"
+          echo "  RESULTADO — CI FASE 4"
+          echo "================================"
+          echo "Conventional Commits : ${{ needs.commitlint.result }}"
+          echo "Dockerfile Lint      : ${{ needs.dockerfile-lint.result }}"
+          echo "Docker Build         : ${{ needs.docker-build.result }}"
+          echo "Docker Compose       : ${{ needs.docker-compose-validate.result }}"
+          echo "Pipeline CI/CD       : ${{ needs.verifica-cicd.result }}"
+          echo "================================"
+
+          if [[ "${{ needs.commitlint.result }}"            == "failure" || \
+                "${{ needs.dockerfile-lint.result }}"       == "failure" || \
+                "${{ needs.docker-build.result }}"          == "failure" || \
+                "${{ needs.docker-compose-validate.result }}" == "failure" || \
+                "${{ needs.verifica-cicd.result }}"         == "failure" ]]; then
+            echo "❌ PR bloqueado. Corrija os itens acima."
+            exit 1
+          else
+            echo "🎉 Todos os checks passaram! Aguarde o peer review."
+          fi

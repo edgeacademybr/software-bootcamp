@@ -1,0 +1,262 @@
+name: "✅ CI — Challenge Final"
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "fase-final-challenge/**"
+      - "!fase-final-challenge/briefings/**"
+      - "!fase-final-challenge/README.md"
+
+jobs:
+  # ─────────────────────────────────────────────
+  # JOB 1: Distribuição de commits entre membros
+  # ─────────────────────────────────────────────
+  distribuicao-commits:
+    name: "👥 Distribuição de Commits"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verificar contribuição do time
+        run: |
+          echo "=== Commits por autor no PR ==="
+          git log \
+            ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }} \
+            --format="%an" | sort | uniq -c | sort -rn
+
+          TOTAL=$(git log \
+            ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }} \
+            --oneline | wc -l)
+
+          MAX=$(git log \
+            ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }} \
+            --format="%an" | sort | uniq -c | sort -rn | head -1 | awk '{print $1}')
+
+          echo ""
+          echo "Total de commits: $TOTAL"
+          echo "Máximo por um autor: $MAX"
+
+          if [ "$TOTAL" -gt 0 ] && [ "$MAX" -gt 0 ]; then
+            PERCENT=$(( MAX * 100 / TOTAL ))
+            echo "Concentração: ${PERCENT}%"
+
+            if [ "$PERCENT" -gt 60 ]; then
+              echo "⚠️  Um membro contribuiu com mais de 60% dos commits."
+              echo "   O trabalho deve ser distribuído entre o time."
+              echo "   (Não bloqueia, mas será avaliado manualmente)"
+            else
+              echo "✅ Commits bem distribuídos entre o time"
+            fi
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 2: Conventional Commits
+  # ─────────────────────────────────────────────
+  commitlint:
+    name: "📝 Conventional Commits"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm install -g @commitlint/cli @commitlint/config-conventional
+      - run: echo '{ "extends": ["@commitlint/config-conventional"] }' > commitlint.config.json
+      - run: |
+          npx commitlint \
+            --from ${{ github.event.pull_request.base.sha }} \
+            --to ${{ github.event.pull_request.head.sha }} \
+            --verbose
+
+  # ─────────────────────────────────────────────
+  # JOB 3: Estrutura e segurança
+  # ─────────────────────────────────────────────
+  estrutura-e-seguranca:
+    name: "📁 Estrutura & Segurança"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar estrutura e segurança
+        run: |
+          ERROS=0
+
+          echo "=== Arquivos obrigatórios ==="
+          for ARQUIVO in "README.md" ".env.example"; do
+            if find "fase-final-challenge" -name "$ARQUIVO" \
+               -not -path "*/briefings/*" | grep -q .; then
+              echo "✅ $ARQUIVO"
+            else
+              echo "❌ $ARQUIVO não encontrado"
+              ERROS=$((ERROS + 1))
+            fi
+          done
+
+          echo ""
+          echo "=== Segurança ==="
+          if find "fase-final-challenge" -name ".env" \
+             -not -name ".env.*" | grep -q .; then
+            echo "❌ CRÍTICO: arquivo .env encontrado no repositório!"
+            ERROS=$((ERROS + 1))
+          else
+            echo "✅ Nenhum .env vazado"
+          fi
+
+          # Busca por tokens/chaves reais (padrões comuns)
+          if grep -rn --include="*.js" --include="*.ts" --include="*.py" \
+            -E "(sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]+|AKIA[A-Z0-9]{16})" \
+            "fase-final-challenge" 2>/dev/null | grep -q .; then
+            echo "❌ CRÍTICO: Possível token/chave de API real no código!"
+            ERROS=$((ERROS + 1))
+          else
+            echo "✅ Nenhum token real detectado"
+          fi
+
+          echo ""
+          echo "=== Docker ==="
+          if find "fase-final-challenge" \
+             -name "Dockerfile" -o -name "docker-compose.yml" | grep -q .; then
+            echo "✅ Arquivos Docker encontrados"
+          else
+            echo "⚠️  Docker não configurado (não bloqueia, mas reduz pontuação)"
+          fi
+
+          if [ $ERROS -gt 0 ]; then
+            exit 1
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 4: Testes do projeto
+  # ─────────────────────────────────────────────
+  testes:
+    name: "🧪 Testes do Projeto"
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: testuser
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: testdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detectar e rodar testes
+        env:
+          DATABASE_URL: postgresql://testuser:testpassword@localhost:5432/testdb
+          JWT_SECRET: ci-test-secret
+          NODE_ENV: test
+        run: |
+          # Encontrar o backend do challenge
+          BACKEND=$(find "fase-final-challenge" -name "package.json" \
+            -not -path "*/node_modules/*" | head -1 | xargs dirname 2>/dev/null)
+          PYTHON_BACKEND=$(find "fase-final-challenge" -name "requirements.txt" \
+            -not -path "*/.venv/*" | head -1 | xargs dirname 2>/dev/null)
+
+          if [ -n "$BACKEND" ]; then
+            echo "✅ Backend Node.js encontrado em $BACKEND"
+            cd "$BACKEND"
+            npm ci
+            npm test || echo "⚠️  Testes falharam ou não configurados"
+          elif [ -n "$PYTHON_BACKEND" ]; then
+            echo "✅ Backend Python encontrado em $PYTHON_BACKEND"
+            cd "$PYTHON_BACKEND"
+            pip install -r requirements.txt pytest
+            pytest -v || echo "⚠️  Testes falharam ou não configurados"
+          else
+            echo "⚠️  Backend não detectado automaticamente"
+            echo "   Certifique-se de que o package.json ou requirements.txt"
+            echo "   estão na pasta do backend dentro de fase-final-challenge/"
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 5: Verifica deploy online
+  # ─────────────────────────────────────────────
+  verifica-deploy:
+    name: "🌐 Deploy Online"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar URL de deploy no PROGRESSO.md
+        run: |
+          ERROS=0
+          URLS=$(grep -oE "https?://[^ \)]+" PROGRESSO.md | grep -v "github.com" || true)
+
+          if [ -z "$URLS" ]; then
+            echo "❌ Nenhuma URL de deploy encontrada no PROGRESSO.md"
+            echo "   Adicione o link da aplicação em produção"
+            exit 1
+          fi
+
+          echo "URLs encontradas:"
+          echo "$URLS"
+          echo ""
+
+          while IFS= read -r URL; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+              --max-time 15 "$URL" 2>/dev/null || echo "000")
+            if [ "$STATUS" = "200" ] || [ "$STATUS" = "301" ] || [ "$STATUS" = "302" ]; then
+              echo "✅ $URL → HTTP $STATUS"
+            else
+              echo "❌ $URL → HTTP $STATUS (inacessível)"
+              ERROS=$((ERROS + 1))
+            fi
+          done <<< "$URLS"
+
+          if [ $ERROS -gt 0 ]; then
+            exit 1
+          fi
+
+  # ─────────────────────────────────────────────
+  # JOB 6: Resumo do Challenge
+  # ─────────────────────────────────────────────
+  resumo:
+    name: "📊 Resumo do Challenge"
+    runs-on: ubuntu-latest
+    needs: [distribuicao-commits, commitlint, estrutura-e-seguranca, testes, verifica-deploy]
+    if: always()
+    steps:
+      - name: Resultado geral
+        run: |
+          echo "================================"
+          echo "  RESULTADO — CI CHALLENGE FINAL"
+          echo "================================"
+          echo "Distribuição de Commits: ${{ needs.distribuicao-commits.result }}"
+          echo "Conventional Commits  : ${{ needs.commitlint.result }}"
+          echo "Estrutura / Segurança : ${{ needs.estrutura-e-seguranca.result }}"
+          echo "Testes                : ${{ needs.testes.result }}"
+          echo "Deploy Online         : ${{ needs.verifica-deploy.result }}"
+          echo "================================"
+
+          BLOQUEADO=false
+          # Apenas erros críticos bloqueiam
+          for RESULT in \
+            "${{ needs.commitlint.result }}" \
+            "${{ needs.estrutura-e-seguranca.result }}" \
+            "${{ needs.verifica-deploy.result }}"; do
+            if [ "$RESULT" = "failure" ]; then
+              BLOQUEADO=true
+            fi
+          done
+
+          if [ "$BLOQUEADO" = "true" ]; then
+            echo "❌ PR bloqueado. Corrija os itens críticos acima."
+            exit 1
+          else
+            echo "🏆 Checks passaram! Boa sorte no Pitch Day!"
+          fi
